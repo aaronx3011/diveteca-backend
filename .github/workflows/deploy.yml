@@ -1,0 +1,42 @@
+name: Deploy production
+
+on:
+  workflow_dispatch: # "Run workflow" button, on the develop branch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/develop'
+    # The runner on db also refuses pull requests and every other branch by itself.
+    runs-on: [self-hosted, homelab-deploy]
+    environment: production
+    timeout-minutes: 30
+    steps:
+      # One image holds both projects, so each deployment takes the newest develop of the other one.
+      - uses: actions/checkout@v4
+        with: {repository: aaronx3011/diveteca-backend, ref: "${{ github.sha }}", path: diveteca-backend}
+      - uses: actions/checkout@v4
+        with: {repository: aaronx3011/diveteca-frontend, ref: develop, path: diveteca-frontend}
+      - run: docker build --network host -f diveteca-backend/Dockerfile --build-arg FRONTEND_DIR=diveteca-frontend -t "diveteca-crm:$GITHUB_SHA" .
+      - name: Send and release (goes back by itself if the new version does not answer)
+        env:
+          HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          docker save "diveteca-crm:$GITHUB_SHA" | gzip | ssh -o BatchMode=yes "deploy@$HOST" 'gunzip | docker load'
+          ssh -o BatchMode=yes "deploy@$HOST" "/srv/crm/release.sh diveteca-backend diveteca diveteca-crm:$GITHUB_SHA"
+      - name: Check the public address
+        run: curl -fsS -o /dev/null --retry 5 --retry-delay 3 --retry-all-errors --max-time 15 "${{ vars.PUBLIC_URL }}"
+      - name: Keep two builds on the runner
+        if: always()
+        run: docker images diveteca-crm --format '{{.Tag}}' | tail -n +3 | xargs -r -I{} docker rmi "diveteca-crm:{}" || true
