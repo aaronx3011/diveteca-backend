@@ -1,0 +1,23 @@
+name: CI
+
+# GitHub's own machines only: pull requests must never reach the runner at home.
+on:
+  pull_request:
+  push:
+    branches-ignore: [main, develop]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: node:22-alpine
+    steps:
+      - uses: actions/checkout@v4
+      - run: apk add --no-cache python3 make g++ unixodbc-dev
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
